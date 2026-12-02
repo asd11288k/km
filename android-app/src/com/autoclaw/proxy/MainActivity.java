@@ -3,6 +3,11 @@ package com.autoclaw.proxy;
 import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.app.Dialog;
+import android.os.Message;
+import android.view.Window;
+import android.webkit.CookieManager;
+import org.json.JSONObject;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
@@ -302,9 +307,24 @@ public class MainActivity extends Activity {
         ws.setLoadWithOverviewMode(true);
         ws.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
         ws.setCacheMode(WebSettings.LOAD_DEFAULT);
+        ws.setSupportMultipleWindows(true);
+        ws.setJavaScriptCanOpenWindowsAutomatically(true);
 
         webView.addJavascriptInterface(new AndroidBridge(), "AndroidBridge");
         webView.setWebViewClient(new WebViewClient() {
+            @Override
+            public boolean shouldOverrideUrlLoading(WebView view, String url) {
+                if (isOAuthCallbackUrl(url)) {
+                    handleOAuthCallbackUrl(url);
+                    return true;
+                }
+                if (url != null && (url.startsWith("http://") || url.startsWith("https://")) && !isLocalConsoleUrl(url)) {
+                    openOAuthOrExternalUrl(url);
+                    return true;
+                }
+                return false;
+            }
+
             @Override
             public void onPageFinished(WebView view, String url) {
                 super.onPageFinished(view, url);
@@ -314,20 +334,46 @@ public class MainActivity extends Activity {
             @Override
             public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
                 super.onReceivedError(view, request, error);
-                if (request != null && request.isForMainFrame() && LogBus.getState() == LogBus.STATE_RUNNING) {
-                    webView.postDelayed(new Runnable() {
-                        @Override
-                        public void run() {
-                            if (LogBus.getState() == LogBus.STATE_RUNNING) {
-                                webView.loadUrl(Prefs.consoleUrl(MainActivity.this));
+                if (request != null && request.isForMainFrame()) {
+                    Uri u = request.getUrl();
+                    String failedUrl = u != null ? u.toString() : "";
+                    if (isOAuthCallbackUrl(failedUrl)) {
+                        handleOAuthCallbackUrl(failedUrl);
+                        return;
+                    }
+                    if (isLocalConsoleUrl(failedUrl) && LogBus.getState() == LogBus.STATE_RUNNING) {
+                        webView.postDelayed(new Runnable() {
+                            @Override
+                            public void run() {
+                                if (LogBus.getState() == LogBus.STATE_RUNNING) {
+                                    webView.loadUrl(Prefs.consoleUrl(MainActivity.this));
+                                }
                             }
-                        }
-                    }, 800);
+                        }, 800);
+                    }
                 }
             }
         });
 
         webView.setWebChromeClient(new WebChromeClient() {
+            @Override
+            public boolean onCreateWindow(WebView view, boolean isDialog, boolean isUserGesture, Message resultMsg) {
+                final WebView tmp = new WebView(MainActivity.this);
+                tmp.setWebViewClient(new WebViewClient() {
+                    @Override
+                    public boolean shouldOverrideUrlLoading(WebView v, String url) {
+                        if (url != null && url.length() > 0) {
+                            openOAuthOrExternalUrl(url);
+                        }
+                        try { tmp.destroy(); } catch (Exception ignored) {}
+                        return true;
+                    }
+                });
+                WebView.WebViewTransport transport = (WebView.WebViewTransport) resultMsg.obj;
+                transport.setWebView(tmp);
+                resultMsg.sendToTarget();
+                return true;
+            }
             @Override
             public boolean onShowFileChooser(
                 WebView webView,
@@ -349,6 +395,186 @@ public class MainActivity extends Activity {
                     filePathCallback = null;
                     return false;
                 }
+            }
+        });
+    }
+
+    private boolean isLocalConsoleUrl(String url) {
+        if (url == null) return false;
+        try {
+            Uri u = Uri.parse(url);
+            String host = u.getHost();
+            int port = u.getPort();
+            int gatewayPort = Prefs.getPort(this);
+            return ("127.0.0.1".equals(host) || "localhost".equals(host)) && port == gatewayPort;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    private boolean isOAuthCallbackUrl(String url) {
+        if (url == null) return false;
+        try {
+            Uri u = Uri.parse(url);
+            String host = u.getHost();
+            String path = u.getPath();
+            boolean isLoopback = "localhost".equalsIgnoreCase(host)
+                || "127.0.0.1".equals(host)
+                || "::1".equals(host);
+            return isLoopback && path != null && path.startsWith("/auth/callback-");
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    private void openInSystemBrowser(String url) {
+        try {
+            Intent it = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
+            startActivity(it);
+        } catch (Exception e) {
+            Toast.makeText(this, "\u65e0\u6cd5\u6253\u5f00\u6d4f\u89c8\u5668: " + e.getMessage(), Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private void handleOAuthCallbackUrl(final String callbackUrl) {
+        if (callbackUrl == null || callbackUrl.trim().length() == 0) return;
+        runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+                    if (cm != null) {
+                        cm.setPrimaryClip(ClipData.newPlainText("oauth_callback", callbackUrl));
+                    }
+                } catch (Exception ignored) {}
+                Toast.makeText(MainActivity.this, "\u5df2\u6355\u83b7\u56de\u8c03\uff0c\u6b63\u5728\u81ea\u52a8\u5b8c\u6210\u767b\u5f55...", Toast.LENGTH_SHORT).show();
+                String js = "(function(){"
+                    + "var u=" + JSONObject.quote(callbackUrl) + ";"
+                    + "var inp=document.getElementById('oauthCallbackInput');"
+                    + "if(inp){inp.value=u;}"
+                    + "if(typeof submitOAuthCallback==='function'){submitOAuthCallback();}"
+                    + "})();";
+                if (webView != null) {
+                    webView.evaluateJavascript(js, null);
+                }
+            }
+        });
+    }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    private void openOAuthOrExternalUrl(final String url) {
+        if (url == null || url.trim().length() == 0) return;
+        if (isOAuthCallbackUrl(url)) {
+            handleOAuthCallbackUrl(url);
+            return;
+        }
+        String lower = url.toLowerCase();
+        if (lower.indexOf("accounts.google.com") >= 0) {
+            openInSystemBrowser(url);
+            return;
+        }
+        runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                final Dialog dlg = new Dialog(MainActivity.this, android.R.style.Theme_Material_NoActionBar);
+                dlg.requestWindowFeature(Window.FEATURE_NO_TITLE);
+
+                LinearLayout box = new LinearLayout(MainActivity.this);
+                box.setOrientation(LinearLayout.VERTICAL);
+                box.setBackgroundColor(Color.parseColor("#0b1220"));
+                box.setLayoutParams(new ViewGroup.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT
+                ));
+
+                LinearLayout bar = new LinearLayout(MainActivity.this);
+                bar.setOrientation(LinearLayout.HORIZONTAL);
+                bar.setGravity(Gravity.CENTER_VERTICAL);
+                bar.setBackgroundColor(Color.parseColor("#111827"));
+                bar.setPadding(dp(12), dp(10), dp(12), dp(10));
+
+                TextView title = new TextView(MainActivity.this);
+                title.setText("\u7f51\u9875\u6388\u6743\u767b\u5f55");
+                title.setTextColor(Color.WHITE);
+                title.setTextSize(14f);
+                title.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+                final WebView popup = new WebView(MainActivity.this);
+                Button extBtn = makeSmallButton("\u6d4f\u89c8\u5668", "#334155");
+                extBtn.setOnClickListener(new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        String cur = popup.getUrl();
+                        openInSystemBrowser(cur != null && cur.length() > 0 ? cur : url);
+                    }
+                });
+
+                Button closeBtn = makeSmallButton("\u5173\u95ed", "#dc2626");
+                closeBtn.setOnClickListener(new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        dlg.dismiss();
+                    }
+                });
+
+                bar.addView(title);
+                bar.addView(extBtn);
+                bar.addView(closeBtn);
+                box.addView(bar);
+
+                popup.setLayoutParams(new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f
+                ));
+                WebSettings pws = popup.getSettings();
+                pws.setJavaScriptEnabled(true);
+                pws.setDomStorageEnabled(true);
+                pws.setDatabaseEnabled(true);
+                pws.setUseWideViewPort(true);
+                pws.setLoadWithOverviewMode(true);
+                pws.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
+                try {
+                    CookieManager.getInstance().setAcceptCookie(true);
+                    CookieManager.getInstance().setAcceptThirdPartyCookies(popup, true);
+                } catch (Exception ignored) {}
+
+                popup.setWebViewClient(new WebViewClient() {
+                    @Override
+                    public boolean shouldOverrideUrlLoading(WebView v, String nextUrl) {
+                        if (isOAuthCallbackUrl(nextUrl)) {
+                            dlg.dismiss();
+                            handleOAuthCallbackUrl(nextUrl);
+                            return true;
+                        }
+                        return false;
+                    }
+
+                    @Override
+                    public void onReceivedError(WebView v, WebResourceRequest req, WebResourceError err) {
+                        super.onReceivedError(v, req, err);
+                        if (req != null && req.isForMainFrame() && req.getUrl() != null) {
+                            String failed = req.getUrl().toString();
+                            if (isOAuthCallbackUrl(failed)) {
+                                dlg.dismiss();
+                                handleOAuthCallbackUrl(failed);
+                            }
+                        }
+                    }
+                });
+
+                dlg.setOnDismissListener(new DialogInterface.OnDismissListener() {
+                    @Override
+                    public void onDismiss(DialogInterface dialog) {
+                        try {
+                            popup.stopLoading();
+                            popup.destroy();
+                        } catch (Exception ignored) {}
+                    }
+                });
+
+                box.addView(popup);
+                dlg.setContentView(box);
+                dlg.show();
+                popup.loadUrl(url);
             }
         });
     }
