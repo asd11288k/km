@@ -5,7 +5,7 @@
 *.dylib
 *.test
 *.out
-autoclaw2api
+/autoclaw2api
 /mihomo
 /mihomo.exe
 *.part
