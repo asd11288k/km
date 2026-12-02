@@ -3,6 +3,7 @@ set -euo pipefail
 
 cd "$(dirname "$0")"
 ANDROID_JAR="/usr/lib/android-sdk/platforms/android-23/android.jar"
+DX="${DX:-$(command -v dx || echo /usr/lib/android-sdk/build-tools/debian/dx)}"
 BUILD_DIR="build"
 DIST_DIR="dist"
 rm -rf "$BUILD_DIR" "$DIST_DIR"
@@ -23,7 +24,7 @@ javac -encoding UTF-8 -source 8 -target 8 \
   @"$BUILD_DIR/sources.txt"
 
 echo "[3/6] dx dexing"
-dx --dex --output="$BUILD_DIR/apk/classes.dex" "$BUILD_DIR/obj"
+"$DX" --dex --output="$BUILD_DIR/apk/classes.dex" "$BUILD_DIR/obj"
 
 echo "[4/6] aapt package resources + classes.dex + arm64-v8a native libs"
 aapt package -f \
@@ -34,7 +35,7 @@ aapt package -f \
 
 (
   cd "$BUILD_DIR/apk"
-  aapt add -f "../raw.apk" classes.dex
+  aapt add "../raw.apk" classes.dex
 )
 
 if [ -d "jniLibs/arm64-v8a" ]; then
@@ -43,7 +44,7 @@ if [ -d "jniLibs/arm64-v8a" ]; then
   (
     cd "$BUILD_DIR/native"
     for f in lib/arm64-v8a/*.so; do
-      aapt add -f "../raw.apk" "$f"
+      aapt add "../raw.apk" "$f"
     done
   )
 fi
