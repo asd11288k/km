@@ -3,34 +3,57 @@ on:
   push:
     branches: [ main, master ]
   workflow_dispatch:
-
+permissions:
+  contents: write
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - run: unzip -o AutoClawProxyAPK*.zip -x ".github/*" -d .
+      - run: |
+          if ls AutoClawProxyAPK*.zip 1>/dev/null 2>&1; then
+            Z=$(ls -v AutoClawProxyAPK*.zip | tail -n 1)
+            unzip -o "$Z" -x ".github/*" -d .
+            rm -f AutoClawProxyAPK*.zip
+            git config user.name "github-actions[bot]"
+            git config user.email "bot@users.noreply.github.com"
+            git add -A
+            git diff --cached --quiet || (git commit -m "unpack $Z [skip ci]" && git push)
+          fi
+      - run: echo "$JAVA_HOME_17_X64/bin" >> $GITHUB_PATH
+      - uses: actions/cache@v4
+        with:
+          path: ~/.apt-deb-cache
+          key: ${{ runner.os }}-24.04-android-cli-v2
+      - run: |
+          if ls ~/.apt-deb-cache/*.deb 1>/dev/null 2>&1; then
+            sudo dpkg -i ~/.apt-deb-cache/*.deb || sudo apt-get -f install -y
+          else
+            sudo apt-get update -o Acquire::http::Timeout=10
+            sudo apt-get install -y --no-install-recommends aapt android-sdk-platform-23 dalvik-exchange apksigner zipalign
+            mkdir -p ~/.apt-deb-cache && cp /var/cache/apt/archives/*.deb ~/.apt-deb-cache/ || true
+          fi
       - uses: actions/setup-go@v5
         with:
           go-version: '1.24'
+          cache: false
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/go-build
+          key: go-arm64-${{ hashFiles('go-core/go.mod') }}
       - working-directory: go-core
         run: |
-          mkdir -p ../android/app/src/main/jniLibs/arm64-v8a
-          GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o ../android/app/src/main/jniLibs/arm64-v8a/libautoclaw2api.so ./cmd/autoclaw2api
-          chmod +x ../android/app/src/main/jniLibs/arm64-v8a/libautoclaw2api.so
-      - run: |
-          curl -fSL "https://github.com/MetaCubeX/mihomo/releases/download/v1.19.29/mihomo-android-arm64-v8-v1.19.29.gz" | gunzip > android/app/src/main/jniLibs/arm64-v8a/libmihomo.so
-          chmod +x android/app/src/main/jniLibs/arm64-v8a/libmihomo.so
-      - uses: actions/setup-java@v4
+          mkdir -p ../android-app/jniLibs/arm64-v8a
+          GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o ../android-app/jniLibs/arm64-v8a/libautoclaw2api.so ./cmd/autoclaw2api
+      - uses: actions/cache@v4
+        id: mh
         with:
-          java-version: '17'
-          distribution: 'temurin'
-      - uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '8.7'
-      - working-directory: android
-        run: gradle assembleDebug --no-daemon
+          path: android-app/jniLibs/arm64-v8a/libmihomo.so
+          key: mihomo-arm64-v1.19.29
+      - if: steps.mh.outputs.cache-hit != 'true'
+        run: curl -fSL "https://github.com/MetaCubeX/mihomo/releases/download/v1.19.29/mihomo-android-arm64-v8-v1.19.29.gz" | gunzip > android-app/jniLibs/arm64-v8a/libmihomo.so
+      - run: bash android-app/build.sh
       - uses: actions/upload-artifact@v4
         with:
-          name: AutoClawProxy-v1.0.0-arm64-v8a
-          path: android/app/build/outputs/apk/debug/app-debug.apk
+          name: AutoClawProxy-arm64-v8a
+          path: android-app/dist/*.apk
