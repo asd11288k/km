@@ -270,6 +270,10 @@ public class MainActivity extends Activity {
         return root;
     }
 
+    private Button makeSmallButton(String label, String bgHex) {
+        return makeBarButton(label, bgHex, null);
+    }
+
     private Button makeBarButton(String label, String bgHex, View.OnClickListener listener) {
         Button btn = new Button(this);
         btn.setText(label);

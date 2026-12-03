@@ -66,8 +66,8 @@ apksigner sign \
   --key-pass pass:autoclaw_fixed_sign_2026 \
   --v1-signing-enabled true \
   --v2-signing-enabled true \
-  --out "$DIST_DIR/AutoClawProxy-v1.0.3-arm64-v8a.apk" \
+  --out "$DIST_DIR/AutoClawProxy-v1.0.5-arm64-v8a.apk" \
   "$BUILD_DIR/aligned.apk"
 
-apksigner verify --verbose "$DIST_DIR/AutoClawProxy-v1.0.3-arm64-v8a.apk"
-ls -lh "$DIST_DIR/AutoClawProxy-v1.0.3-arm64-v8a.apk"
+apksigner verify --verbose "$DIST_DIR/AutoClawProxy-v1.0.5-arm64-v8a.apk"
+ls -lh "$DIST_DIR/AutoClawProxy-v1.0.5-arm64-v8a.apk"
