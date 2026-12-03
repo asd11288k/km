@@ -453,12 +453,7 @@ public class MainActivity extends Activity {
         runOnUiThread(new Runnable() {
             @Override
             public void run() {
-                try {
-                    ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
-                    if (cm != null) {
-                        cm.setPrimaryClip(ClipData.newPlainText("oauth_callback", callbackUrl));
-                    }
-                } catch (Exception ignored) {}
+
                 Toast.makeText(MainActivity.this, "\u5df2\u6355\u83b7\u56de\u8c03\uff0c\u6b63\u5728\u81ea\u52a8\u5b8c\u6210\u767b\u5f55...", Toast.LENGTH_SHORT).show();
                 String js = "(function(){"
                     + "var u=" + JSONObject.quote(callbackUrl) + ";"

@@ -15,14 +15,21 @@ import (
 	"autoclaw2api/internal/protocol"
 )
 
+type loopbackOutcome struct {
+	done   chan struct{}
+	status int
+	ok     bool
+	title  string
+	detail string
+}
+
 var (
 	loopbackMu       sync.Mutex
-	loopbackSession  = map[string]string{} // port -> latest sessionID
-	loopbackStarted  = map[string]bool{}   // port -> listener active
+	loopbackSession  = map[string]string{}           // port -> latest sessionID
+	loopbackStarted  = map[string]bool{}             // port -> listener active
+	loopbackResults  = map[string]*loopbackOutcome{} // code -> cached outcome
 )
 
-// startOAuthLoopbackListener 在本机回环端口（如 46952 / 53699）监听 OAuth 回调，
-// 让手机系统浏览器（Google / Zai 登录）跳转 localhost 后毫秒级自动换票入池，无需手动复制粘贴。
 func (s *Server) startOAuthLoopbackListener(sessionID, navigateURI string) {
 	u, err := url.Parse(strings.TrimSpace(navigateURI))
 	if err != nil {
@@ -70,21 +77,33 @@ func (s *Server) startOAuthLoopbackListener(sessionID, navigateURI string) {
 			return
 		}
 
+		// Deduplicate browser preloads / reloads for the exact same one-time code
 		loopbackMu.Lock()
+		if existing, hit := loopbackResults[code]; hit {
+			loopbackMu.Unlock()
+			<-existing.done
+			renderLoopbackHTML(w, existing.status, existing.ok, existing.title, existing.detail)
+			return
+		}
+		outcome := &loopbackOutcome{done: make(chan struct{})}
+		loopbackResults[code] = outcome
 		sid := loopbackSession[port]
 		loopbackMu.Unlock()
 
+		finish := func(status int, ok bool, title, detail string) {
+			outcome.status = status
+			outcome.ok = ok
+			outcome.title = title
+			outcome.detail = detail
+			close(outcome.done)
+			renderLoopbackHTML(w, status, ok, title, detail)
+		}
+
 		s.oauthMu.Lock()
 		sess, ok := s.oauthSessions[sid]
-		if ok && !time.Now().After(sess.ExpiresAt) {
-			delete(s.oauthSessions, sid)
-		} else {
-			ok = false
-		}
 		s.oauthMu.Unlock()
-
-		if !ok {
-			renderLoopbackHTML(w, http.StatusBadRequest, false, "登录会话不存在或已被使用", "如果刚才已经自动完成登录，请直接切回 AutoClawProxy 查看账号列表；否则请重新发起授权。")
+		if !ok || time.Now().After(sess.ExpiresAt) {
+			finish(http.StatusBadRequest, false, "登录会话不存在或已过期", "请切回 AutoClawProxy 重新点击 Zai 网页登录获取授权链接。")
 			return
 		}
 
@@ -93,7 +112,7 @@ func (s *Server) startOAuthLoopbackListener(sessionID, navigateURI string) {
 			sess.ExitMode, sess.ProxyID, sess.MihomoNode, string(protocol.RegionGlobal), false, 20*time.Second,
 		)
 		if errClient != nil {
-			renderLoopbackHTML(w, http.StatusBadGateway, false, "国际区登录出口不可用", errClient.Error())
+			finish(http.StatusBadGateway, false, "国际区登录出口不可用", errClient.Error())
 			return
 		}
 
@@ -102,9 +121,13 @@ func (s *Server) startOAuthLoopbackListener(sessionID, navigateURI string) {
 			if s.logger != nil {
 				s.logger.Warn("OAuth", "本地回环自动换票失败（%s，出口：%s）: %v", strings.ToUpper(string(sess.Provider)), usedExit, err)
 			}
-			renderLoopbackHTML(w, http.StatusBadRequest, false, "国际服换票失败", err.Error()+"（建议在登录弹窗中将出口切为「直连」与手机 VPN 保持一致后重试）")
+			finish(http.StatusBadRequest, false, "国际服换票失败", err.Error()+"（上游拒绝了本次换票，通常与当前节点 IP 或 Z.AI 账号状态有关，可尝试更换干净海外节点或重新发起授权）")
 			return
 		}
+
+		s.oauthMu.Lock()
+		delete(s.oauthSessions, sid)
+		s.oauthMu.Unlock()
 
 		cred := &accounts.Credential{
 			Region:       protocol.RegionGlobal,
@@ -117,7 +140,7 @@ func (s *Server) startOAuthLoopbackListener(sessionID, navigateURI string) {
 		}
 		view, err := s.pool.SaveCredential(cred, nil)
 		if err != nil {
-			renderLoopbackHTML(w, http.StatusInternalServerError, false, "保存凭证失败", err.Error())
+			finish(http.StatusInternalServerError, false, "保存凭证失败", err.Error())
 			return
 		}
 		if s.logger != nil {
@@ -133,7 +156,7 @@ func (s *Server) startOAuthLoopbackListener(sessionID, navigateURI string) {
 		if strings.TrimSpace(label) == "" {
 			label = view.ID
 		}
-		renderLoopbackHTML(w, http.StatusOK, true, "国际服账号登录成功！", fmt.Sprintf("账号 %s 已自动加入 AutoClawProxy，现在可以直接切回 App 刷新查看。", label))
+		finish(http.StatusOK, true, "国际服账号登录成功！", fmt.Sprintf("账号 %s 已自动加入 AutoClawProxy，现在可以直接切回 App 刷新查看。", label))
 	})
 
 	srv := &http.Server{
