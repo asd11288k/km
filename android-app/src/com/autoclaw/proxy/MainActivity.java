@@ -54,6 +54,8 @@ public class MainActivity extends Activity {
     private ValueCallback<Uri[]> filePathCallback;
     private String pendingExportContent;
     private boolean webLoaded;
+    private String lastHandledCallbackUrl;
+    private long lastHandledCallbackAt;
 
     private final LogBus.StateListener stateListener = new LogBus.StateListener() {
         @Override
@@ -442,6 +444,12 @@ public class MainActivity extends Activity {
 
     private void handleOAuthCallbackUrl(final String callbackUrl) {
         if (callbackUrl == null || callbackUrl.trim().length() == 0) return;
+        long now = System.currentTimeMillis();
+        if (callbackUrl.equals(lastHandledCallbackUrl) && (now - lastHandledCallbackAt) < 15000L) {
+            return;
+        }
+        lastHandledCallbackUrl = callbackUrl;
+        lastHandledCallbackAt = now;
         runOnUiThread(new Runnable() {
             @Override
             public void run() {
@@ -541,12 +549,16 @@ public class MainActivity extends Activity {
                     CookieManager.getInstance().setAcceptThirdPartyCookies(popup, true);
                 } catch (Exception ignored) {}
 
+                final boolean[] cbFired = new boolean[] { false };
                 popup.setWebViewClient(new WebViewClient() {
                     @Override
                     public boolean shouldOverrideUrlLoading(WebView v, String nextUrl) {
                         if (isOAuthCallbackUrl(nextUrl)) {
-                            dlg.dismiss();
-                            handleOAuthCallbackUrl(nextUrl);
+                            if (!cbFired[0]) {
+                                cbFired[0] = true;
+                                dlg.dismiss();
+                                handleOAuthCallbackUrl(nextUrl);
+                            }
                             return true;
                         }
                         return false;
@@ -557,7 +569,8 @@ public class MainActivity extends Activity {
                         super.onReceivedError(v, req, err);
                         if (req != null && req.isForMainFrame() && req.getUrl() != null) {
                             String failed = req.getUrl().toString();
-                            if (isOAuthCallbackUrl(failed)) {
+                            if (isOAuthCallbackUrl(failed) && !cbFired[0]) {
+                                cbFired[0] = true;
                                 dlg.dismiss();
                                 handleOAuthCallbackUrl(failed);
                             }

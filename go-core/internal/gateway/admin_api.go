@@ -463,6 +463,7 @@ func (s *Server) handleAdminOAuthStart(w http.ResponseWriter, r *http.Request) {
 		ExpiresAt:   now.Add(10 * time.Minute),
 	}
 	s.oauthMu.Unlock()
+	s.startOAuthLoopbackListener(sessionID, navigateURI)
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"session_id":      sessionID,
